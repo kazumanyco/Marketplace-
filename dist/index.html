@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="id" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="description" content="NYCO STORE — Toko aplikasi digital & APK premium terpercaya." />
+  <meta name="theme-color" content="#ffffff" />
+  <link rel="icon" type="image/png" href="/assets/favicon.png" />
+  <link rel="apple-touch-icon" href="/assets/icon-192.png" />
+  <title>NYCO STORE — Aplikasi Digital & APK Premium</title>
+  <script>
+    /* Tema awal: DEFAULT TERANG (putih). Gelap hanya jika pengguna memilihnya. */
+    (function () {
+      try {
+        var pref = localStorage.getItem('nyco_theme_v3');
+        var dark = pref === 'dark' || (pref === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+        document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/css/styles.css?v=3" />
+</head>
+<body>
+
+  <div id="app-shell">
+    <header id="site-header" class="site-header">
+      <div class="container header-inner">
+        <div class="header-left">
+          <button id="btn-open-sidebar" class="icon-btn" type="button" aria-label="Buka menu" aria-expanded="false" data-ico="menu"></button>
+          <a href="/" class="brand-logo" aria-label="NYCO STORE"><span class="brand-logo-img" data-brand-logo></span></a>
+        </div>
+        <form id="header-search-form" class="header-search" role="search">
+          <span data-ico="search" data-size="18"></span>
+          <input id="header-search-input" type="search" placeholder="Cari APK atau aplikasi…" aria-label="Cari produk" autocomplete="off" />
+        </form>
+        <div class="header-actions">
+          <a href="/cart" class="icon-btn" aria-label="Keranjang"><span data-ico="cart" data-size="22"></span><span id="header-cart-badge" class="badge-count hidden">0</span></a>
+          <a href="/account" id="header-account-btn" class="account-entry" aria-label="Akun"><span data-ico="user" data-size="18"></span><span id="header-account-label">Masuk</span></a>
+          <a href="/account" class="icon-btn account-mobile" aria-label="Akun" id="header-account-mobile"><span data-ico="user" data-size="22"></span></a>
+        </div>
+      </div>
+    </header>
+
+    <div id="sidebar-backdrop" class="sidebar-backdrop" aria-hidden="true"></div>
+    <aside id="app-sidebar" class="app-sidebar" aria-label="Menu"></aside>
+
+    <main id="main-content" class="main-content" tabindex="-1"></main>
+
+    <footer id="site-footer" class="site-footer">
+      <div class="container">
+        <div class="footer-grid">
+          <div class="footer-col">
+            <div class="brand-logo footer-brand"><span class="brand-logo-img" data-brand-logo></span></div>
+            <p id="footer-store-desc" class="footer-desc">Toko aplikasi digital &amp; APK premium dengan panduan lengkap dan layanan langsung dari admin.</p>
+          </div>
+          <div class="footer-col"><h4>Belanja</h4><ul>
+            <li><a href="/search">Semua Produk</a></li><li><a href="/search?sort=popular">Populer</a></li><li><a href="/search?promo=1">Promo</a></li><li><a href="/cart">Keranjang</a></li></ul></div>
+          <div class="footer-col"><h4>Bantuan</h4><ul>
+            <li><a href="/help">FAQ</a></li><li><a href="/help/tutorial-pembelian">Cara Membeli</a></li><li><a href="/help/kebijakan-refund">Refund</a></li><li><a href="/updates">Update Center</a></li></ul></div>
+          <div class="footer-col"><h4>Kontak</h4><ul id="footer-contact-list">
+            <li><a href="/help/hubungi-admin">Hubungi Admin</a></li><li><a href="/help/tentang-kami">Tentang Kami</a></li><li><span id="footer-email-text" class="muted"></span></li></ul></div>
+        </div>
+        <div class="footer-bottom"><span id="footer-copyright">© 2026 NYCO STORE. Seluruh hak cipta dilindungi.</span></div>
+      </div>
+    </footer>
+
+    <nav id="bottom-nav" class="bottom-nav" aria-label="Navigasi bawah">
+      <a href="/" class="bn-item" data-nav="home"><span data-ico="home" data-size="22"></span><span>Beranda</span></a>
+      <a href="/search" class="bn-item" data-nav="search"><span data-ico="search" data-size="22"></span><span>Cari</span></a>
+      <a href="/cart" class="bn-item" data-nav="cart"><span class="wrap"><span data-ico="cart" data-size="22"></span><span id="bottom-cart-badge" class="badge-count hidden">0</span></span><span>Keranjang</span></a>
+      <a href="/help" class="bn-item" data-nav="help"><span data-ico="help" data-size="22"></span><span>Bantuan</span></a>
+    </nav>
+  </div>
+
+  <div id="modal-root" class="modal-root hidden" role="dialog" aria-modal="true"></div>
+  <div id="toast-root" class="toast-root" aria-live="polite"></div>
+
+  <script type="module" src="/js/app.js?v=3"></script>
+</body>
+</html>

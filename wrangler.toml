@@ -1,0 +1,35 @@
+# NYCO STORE v4 — SATU Worker: website (dist/) + API (/api/*) + gambar (/media/*).
+# Repo ini berisi dist/ yang SUDAH jadi, jadi TIDAK ada langkah build.
+# File ini tidak berisi kunci/rahasia. Isi lewat Cloudflare Dashboard:
+#   Workers & Pages → (Worker Anda) → Settings → Variables and Secrets → Add
+#     SUPABASE_URL                (Text atau Secret)  contoh: https://abcdxyz.supabase.co
+#     SUPABASE_ANON_KEY           (Secret)            kunci "anon public"
+#     SUPABASE_SERVICE_ROLE_KEY   (Secret)            kunci "service_role"
+#     ADMIN_EMAILS                (Text atau Secret)  contoh: admin@toko.com,staf@toko.com
+#   Opsional: INVOICE_TOKEN_TTL_DAYS (Text) masa berlaku tautan invoice (hari, default 365)
+#
+# PENTING: nilai `name` HARUS sama persis dengan nama Worker di Cloudflare Dashboard
+# (Workers & Pages → nama proyek). Jika beda, deploy dari GitHub akan gagal / membuat Worker baru.
+name = "nyco"
+main = "worker/src/index.js"          # kode Worker (API) — inilah yang membuat Variables/Bindings aktif
+compatibility_date = "2025-01-01"
+workers_dev = true
+
+# Variabel yang diisi lewat Dashboard tidak dihapus saat deploy ulang.
+keep_vars = true
+
+# Tidak ada blok [build]: dist/ sudah dibuild dan ikut di repo.
+
+[assets]
+directory = "./dist"                  # isi dist/ disajikan sebagai website
+binding = "ASSETS"                    # dipakai kode Worker (env.ASSETS)
+not_found_handling = "single-page-application"   # /admin, /product/xxx → index.html
+run_worker_first = ["/api/*", "/media/*"]        # permintaan API & gambar lewat kode Worker
+
+[observability]
+enabled = true
+
+# Gambar produk/banner (opsional). Buat bucket di Cloudflare → R2, lalu hapus tanda # di bawah.
+# [[r2_buckets]]
+# binding = "NYCO_BUCKET"
+# bucket_name = "nyco-store-assets"
