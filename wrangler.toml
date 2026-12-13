@@ -29,6 +29,11 @@ run_worker_first = ["/api/*", "/media/*"]        # permintaan API & gambar lewat
 [observability]
 enabled = true
 
+[vars]
+SUPABASE_URL = "https://jybpwhlewgjbfffprahz.supabase.co"
+ADMIN_EMAILS = "kazumanyco@gmail.com,amuh60846@gmail.com"
+
+
 # Gambar produk/banner (opsional). Buat bucket di Cloudflare → R2, lalu hapus tanda # di bawah.
 # [[r2_buckets]]
 # binding = "NYCO_BUCKET"
