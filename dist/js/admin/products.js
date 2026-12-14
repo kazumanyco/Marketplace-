@@ -81,9 +81,8 @@ const FIELDS = (cats, warranties) => [
   { name: 'icon_url', label: 'Ikon / logo aplikasi', type: 'image', folder: 'icons', full: true },
   { name: 'screenshots', label: 'Tangkapan layar', type: 'images', folder: 'screens', full: true },
   { section: 'Detail teknis' },
-  { name: 'version', label: 'Versi' }, { name: 'file_size', label: 'Ukuran file', placeholder: '45 MB' },
+  { name: 'version', label: 'Versi' },
   { name: 'min_android', label: 'Minimal Android' }, { name: 'compatibility', label: 'Kompatibilitas' },
-  { name: 'download_url', label: 'File / tautan download (untuk Library pembeli)', type: 'privatefile', full: true },
   { name: 'usage_guide', label: 'Panduan penggunaan', type: 'textarea', full: true, rows: 4 },
   { name: 'warranty_id', label: 'Garansi', type: 'select', options: [['', '— Garansi default —'], ...warranties.map((w) => [w.id, w.title])] },
   { name: 'warranty_custom_text', label: 'Teks garansi khusus', type: 'textarea', rows: 2, full: true },
@@ -110,6 +109,6 @@ async function renderForm(el, idArg) {
     try {
       if (isNew) await call('/api/admin/products', { method: 'POST', body }); else await call(`/api/admin/products/${p.id}`, { method: 'PUT', body });
       toast('Produk tersimpan.', 'success'); navigate('/admin/products');
-    } catch (err) { toast(err.message, 'error'); btn.disabled = false; }
+    } catch (err) { toast(err.details ? `${err.message} (${String(err.details).slice(0, 140)})` : err.message, 'error'); btn.disabled = false; }
   };
 }

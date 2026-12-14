@@ -21,7 +21,6 @@ export function fieldHtml(f, v) {
     case 'datetime': return `<div class="${cls}"><label for="${id}">${esc(f.label)}</label><input id="${id}" name="${f.name}" class="input" type="datetime-local" value="${esc(toLocalInput(val))}" />${hint}</div>`;
     case 'date': return `<div class="${cls}"><label for="${id}">${esc(f.label)}</label><input id="${id}" name="${f.name}" class="input" type="date" value="${esc(String(val).slice(0, 10))}" />${hint}</div>`;
     case 'image': return `<div class="${cls}"><label for="${id}">${esc(f.label)}</label><div class="up-row"><input id="${id}" name="${f.name}" class="input" type="text" placeholder="https://… atau unggah" value="${esc(val)}" /><button type="button" class="btn btn-line" data-upload="${f.name}" data-folder="${f.folder || 'products'}">${icon('upload', 16)} Unggah</button></div><div class="up-prev" data-prev="${f.name}">${val ? `<img src="${esc(val)}" alt="" />` : ''}</div>${hint}</div>`;
-    case 'privatefile': return `<div class="${cls}"><label for="${id}">${esc(f.label)}</label><div class="up-row"><input id="${id}" name="${f.name}" class="input" type="text" placeholder="https://… (tautan lama) atau unggah APK" value="${esc(val)}" /><button type="button" class="btn btn-line" data-upload-private="${f.name}">${icon('upload', 16)} Unggah APK</button></div><div class="hint">${esc(f.hint || 'File disimpan privat di Supabase Storage dan hanya bisa diunduh pembeli yang pesanannya selesai.')}</div></div>`;
     case 'images': return `<div class="${cls}"><label for="${id}">${esc(f.label)}</label><textarea id="${id}" name="${f.name}" class="textarea" rows="3" placeholder="Satu URL gambar per baris">${esc(Array.isArray(val) ? val.join('\n') : val)}</textarea><div style="margin-top:8px"><button type="button" class="btn btn-line btn-sm" data-upload-multi="${f.name}" data-folder="${f.folder || 'products'}">${icon('upload', 15)} Unggah gambar</button></div><div class="up-prev" data-prev="${f.name}">${(Array.isArray(val) ? val : []).map((u) => `<img src="${esc(u)}" alt="" />`).join('')}</div></div>`;
     default: return `<div class="${cls}"><label for="${id}">${esc(f.label)}</label><input id="${id}" name="${f.name}" class="input" type="${f.type === 'number' ? 'number' : f.type || 'text'}" ${f.type === 'number' ? `step="${f.step || 'any'}" min="${f.min ?? 0}"` : ''} ${ph} ${req} value="${esc(val)}" />${hint}</div>`;
   }
@@ -53,24 +52,7 @@ async function uploadFile(file, folder) {
   return r.url;
 }
 
-async function uploadPrivateFile(file) {
-  const fd = new FormData(); fd.append('file', file);
-  return apiRequest('/api/admin/upload-file', { method: 'POST', auth: true, body: fd, isFormData: true });
-}
-
 export function bindUploads(root) {
-  root.querySelectorAll('[data-upload-private]').forEach((btn) => btn.addEventListener('click', () => {
-    const inp = document.createElement('input'); inp.type = 'file'; inp.accept = '.apk,.xapk,.apks,.zip,.pdf';
-    inp.onchange = async () => {
-      if (!inp.files[0]) return; btn.disabled = true;
-      try {
-        const r = await uploadPrivateFile(inp.files[0]);
-        root.querySelector(`[name="${btn.dataset.uploadPrivate}"]`).value = r.ref;
-        const size = root.querySelector('[name="file_size"]'); if (size && (!size.value.trim() || size.value.trim() === '-')) size.value = r.size_label;
-        toast('File terunggah (privat). Simpan produk agar berlaku.', 'success');
-      } catch (e) { toast(e.message, 'error'); } finally { btn.disabled = false; }
-    }; inp.click();
-  }));
   root.querySelectorAll('[data-upload]').forEach((btn) => btn.addEventListener('click', () => {
     const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*';
     inp.onchange = async () => {
