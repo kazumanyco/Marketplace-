@@ -42,8 +42,6 @@ export async function render(main, { args }) {
             <button class="btn btn-line btn-lg" id="btn-share" aria-label="Bagikan" style="padding:0 16px">${icon('link', 18)}</button>
           </div>
           <div class="facts">
-            <div class="fact"><small>Versi</small><b>${esc(p.version || '-')}</b></div>
-            <div class="fact"><small>Android</small><b>${esc(p.min_android || '-')}</b></div>
             <div class="fact"><small>Stok</small><b>${inStock ? p.stock : 'Habis'}</b></div>
           </div>
         </div>
@@ -71,7 +69,6 @@ export async function render(main, { args }) {
       <div class="prose" style="${screenshots ? 'margin-top:14px' : ''}">${p.description ? nl2br(p.description) : esc(p.short_description || 'Belum ada deskripsi.')}</div>
       ${features.length ? `<ul class="checks">${features.map((f) => `<li>${icon('check', 18)}<span>${esc(f)}</span></li>`).join('')}</ul>` : ''}
       <div class="kv" style="margin-top:16px"><span>Lisensi</span><span>${esc(LICENSE[p.license_type] || p.license_type)}</span></div>
-      <div class="kv"><span>Kompatibilitas</span><span>${esc(p.compatibility || '-')}</span></div>
       <div class="kv"><span>Terjual</span><span>${Number(p.sold_count || 0)} unit</span></div>
       ${w || p.warranty_custom_text ? `<div class="note-box" style="margin-top:14px"><b style="color:var(--text)">${icon('shield', 16, 'style="display:inline;vertical-align:-3px"')} ${esc(w?.title || 'Garansi')}${w?.duration_days ? ` · ${w.duration_days} hari` : ''}</b><br>${nl2br(p.warranty_custom_text || w?.terms || '')}</div>` : ''}
     </div>`,

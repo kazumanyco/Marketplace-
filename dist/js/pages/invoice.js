@@ -75,7 +75,7 @@ function draw(main, inv, token) {
     <div class="card card-pad inv-sec">${tracker}</div>
 
     <div class="card card-pad inv-sec"><h2 class="h2">Detail pesanan</h2>
-      ${inv.items.map((i) => `<div class="inv-item"><div><b>${esc(i.name)}</b><small>${i.version ? `v${esc(i.version)} · ` : ''}${i.quantity} × ${formatRp(i.effective_unit_price)}</small></div><b>${formatRp(i.line_total)}</b></div>`).join('')}
+      ${inv.items.map((i) => `<div class="inv-item"><div><b>${esc(i.name)}</b><small>${i.quantity} × ${formatRp(i.effective_unit_price)}</small></div><b>${formatRp(i.line_total)}</b></div>`).join('')}
       <div class="kv" style="margin-top:6px"><span>Subtotal</span><span>${formatRpPlain(inv.subtotal)}</span></div>
       ${inv.discount_total > 0 ? `<div class="kv"><span>Diskon produk</span><span style="color:var(--ok)">− ${formatRpPlain(inv.discount_total)}</span></div>` : ''}
       ${inv.voucher_discount > 0 ? `<div class="kv"><span>Voucher ${esc(inv.voucher_code)}</span><span style="color:var(--ok)">− ${formatRpPlain(inv.voucher_discount)}</span></div>` : ''}
