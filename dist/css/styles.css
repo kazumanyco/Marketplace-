@@ -509,7 +509,7 @@ a.row-card:hover { border-color: var(--brand); transform: translateX(3px); }
   .modal-root { align-items: center; }
   .modal { border-radius: 26px; }
   .footer-grid { grid-template-columns: 1.4fr 1fr 1fr 1fr; }
-  .facts { grid-template-columns: repeat(4, 1fr); }
+  .facts { grid-template-columns: repeat(3, 1fr); }
   .pd-actions { grid-template-columns: 2fr 1fr 0.6fr; }
   .pd-actions .btn-primary { grid-column: auto; }
 }
