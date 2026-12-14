@@ -80,9 +80,7 @@ const FIELDS = (cats, warranties) => [
   { section: 'Gambar' },
   { name: 'icon_url', label: 'Ikon / logo aplikasi', type: 'image', folder: 'icons', full: true },
   { name: 'screenshots', label: 'Tangkapan layar', type: 'images', folder: 'screens', full: true },
-  { section: 'Detail teknis' },
-  { name: 'version', label: 'Versi' },
-  { name: 'min_android', label: 'Minimal Android' }, { name: 'compatibility', label: 'Kompatibilitas' },
+  { section: 'Panduan & garansi' },
   { name: 'usage_guide', label: 'Panduan penggunaan', type: 'textarea', full: true, rows: 4 },
   { name: 'warranty_id', label: 'Garansi', type: 'select', options: [['', '— Garansi default —'], ...warranties.map((w) => [w.id, w.title])] },
   { name: 'warranty_custom_text', label: 'Teks garansi khusus', type: 'textarea', rows: 2, full: true },
@@ -94,7 +92,7 @@ const FIELDS = (cats, warranties) => [
 async function renderForm(el, idArg) {
   const isNew = idArg === 'new';
   const [cats, wars, prods] = await Promise.all([call('/api/admin/categories'), call('/api/admin/warranties'), isNew ? null : call('/api/admin/products')]);
-  const p = isNew ? { status: 'active', stock: 10, price: 0, version: '1.0.0', license_type: 'personal', max_qty_per_order: 1, discount_type: 'percent' } : prods.products.find((x) => x.id === idArg);
+  const p = isNew ? { status: 'active', stock: 10, price: 0, license_type: 'personal', max_qty_per_order: 1, discount_type: 'percent' } : prods.products.find((x) => x.id === idArg);
   if (!p) { el.innerHTML = stateBox('box', 'Produk tidak ditemukan', '', '<a class="btn btn-primary" href="/admin/products">Kembali</a>'); return; }
   const fields = FIELDS(cats.categories, wars.warranties);
   const values = { ...p, screenshots: (p.screenshots || []).map((s) => s.image_url) };
