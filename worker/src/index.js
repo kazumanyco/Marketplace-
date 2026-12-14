@@ -601,51 +601,14 @@ async function checkStorageBuckets(sb, env) {
   const check = async (name, wantPublic) => {
     try {
       const { data, error } = await sb.storage.getBucket(name);
-
-      if (error) {
-        return {
-          name,
-          exists: false,
-          ok: false,
-          error: error.message
-        };
-      }
-
-      if (!data) {
-        return {
-          name,
-          exists: false,
-          ok: false,
-          error: 'Bucket tidak ditemukan'
-        };
-      }
-
-      return {
-        name,
-        exists: true,
-        public: !!data.public,
-        ok: !!data.public === wantPublic
-      };
-    } catch (e) {
-      return {
-        name,
-        exists: false,
-        ok: false,
-        error: e.message
-      };
-    }
+      if (error || !data) return { name, exists: false, ok: false };
+      return { name, exists: true, public: !!data.public, ok: !!data.public === wantPublic };
+    } catch { return { name, exists: false, ok: false }; }
   };
-
   const assets = await check(assetsBucket(env), true);
   const files = await check(filesBucket(env), false);
-
-  return {
-    assets,
-    files,
-    ok: assets.ok && files.ok
-  };
+  return { assets, files, ok: assets.ok && files.ok };
 }
-  
 
 // ============================================================
 // CHECKOUT LINKS & BANNERS (dikelola admin)
@@ -797,14 +760,7 @@ async function handlePublicProducts(url, supabase, cors) {
     supabase.from('testimonials').select('product_id, rating, is_hidden').eq('is_hidden', false),
   ]);
 
-  if (productsRes.error) {
-  console.error('PRODUCTS QUERY ERROR:', productsRes.error);
-  return errorResponse(
-    `Gagal mengambil produk: ${productsRes.error.message}`,
-    500,
-    cors
-  );
-}
+  if (productsRes.error) return errorResponse('Gagal mengambil produk.', 500, cors);
 
   let items = enrichProducts(
     productsRes.data || [],
