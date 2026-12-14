@@ -26,7 +26,7 @@ let ipCounter = 0;
 export const freshIp = () => `10.${(ipCounter >> 16) & 255}.${(ipCounter >> 8) & 255}.${ipCounter++ & 255}`;
 export const sha256 = (t) => createHash('sha256').update(t).digest('hex');
 
-export function reset() { for (const k of Object.keys(db)) delete db[k]; authUsers.clear(); seed(); }
+export function reset() { for (const k of Object.keys(db)) delete db[k]; authUsers.clear(); fake.resetStorage(); seed(); }
 
 // Panggil Worker seperti browser. opts.ip default: IP unik per panggilan (agar rate limit tidak saling ganggu).
 export async function api(method, p, { body, token, ip, headers = {} } = {}) {

@@ -28,9 +28,11 @@ const REL = {
 
 function embed(table, rows, selectStr) {
   const rels = REL[table] || {};
-  const names = [...String(selectStr || '').matchAll(/(\w+)\(/g)].map((m) => m[1]).filter((n) => rels[n]);
-  if (!names.length) return rows;
-  return rows.map((r) => { const o = { ...r }; for (const n of names) { const [fk, tbl] = rels[n]; o[n] = (db[tbl] || []).find((x) => x.id === r[fk]) || null; } return o; });
+  const embeds = [...String(selectStr || '').matchAll(/(\w+)\(([^)]*)\)/g)].filter((m) => rels[m[1]]);
+  if (!embeds.length) return rows;
+  // Seperti PostgREST: hanya kolom yang diminta pada embed yang dikembalikan (bukan seluruh baris relasi).
+  const pick = (row, cols) => { if (!row || cols.trim() === '*') return row; const o = {}; for (const c of cols.split(',').map((x) => x.trim()).filter(Boolean)) o[c] = row[c]; return o; };
+  return rows.map((r) => { const o = { ...r }; for (const [, n, cols] of embeds) { const [fk, tbl] = rels[n]; o[n] = pick((db[tbl] || []).find((x) => x.id === r[fk]) || null, cols); } return o; });
 }
 
 class Q {
@@ -96,9 +98,74 @@ const sessionFor = (u) => {
 };
 const pub = (u) => ({ id: u.id, email: u.email, email_confirmed_at: u.email_confirmed_at, user_metadata: u.user_metadata });
 
+
+// ---------- Storage tiruan (in-memory) ----------
+// Meniru perilaku Supabase Storage yang relevan: bucket publik vs privat, signed URL ber-token + kedaluwarsa.
+// BUKAN Supabase sungguhan — perilaku asli harus diuji manual (lihat SUPABASE_STORAGE.md).
+export const buckets = new Map(); // nama → { public }
+export const objects = new Map(); // `${bucket}/${path}` → { bytes: Uint8Array, contentType }
+export const signedTokens = new Map(); // token → { bucket, path, exp, download }
+export const storageCalls = []; // catatan panggilan (untuk memastikan tidak ada yang tak diharapkan)
+export function resetStorage() {
+  buckets.clear(); objects.clear(); signedTokens.clear(); storageCalls.length = 0;
+  buckets.set('Nyco assets', { public: true });
+  buckets.set('nyco file', { public: false });
+}
+resetStorage();
+const BASE = 'http://fake/storage/v1/object';
+// Akses seperti browser TANPA kunci: /public/<bucket>/<path> hanya untuk bucket publik.
+export function fetchPublic(url) {
+  const m = String(url).match(/^http:\/\/fake\/storage\/v1\/object\/public\/([^/]+)\/(.+)$/);
+  if (!m) return { status: 400 };
+  const bucket = decodeURIComponent(m[1]); const path = m[2].split('/').map(decodeURIComponent).join('/');
+  if (!buckets.get(bucket)?.public) return { status: 400, body: 'Bucket not found' };
+  const o = objects.get(`${bucket}/${path}`);
+  return o ? { status: 200, bytes: o.bytes, contentType: o.contentType } : { status: 404 };
+}
+// Akses lewat signed URL: token harus valid, belum kedaluwarsa, dan menunjuk objek yang sama.
+export function fetchSigned(url) {
+  const u = new URL(url); const token = u.searchParams.get('token');
+  const t = signedTokens.get(token);
+  if (!t) return { status: 400, body: 'Invalid token' };
+  if (t.exp < Date.now()) return { status: 400, body: 'exp claim timestamp check failed' };
+  const o = objects.get(`${t.bucket}/${t.path}`);
+  if (!o) return { status: 404 };
+  return { status: 200, bytes: o.bytes, contentType: o.contentType, disposition: t.download ? `attachment; filename="${t.download}"` : null };
+}
+const toBytes = async (body) => body instanceof ArrayBuffer ? new Uint8Array(body) : body instanceof Uint8Array ? body : new Uint8Array(await new Response(body).arrayBuffer());
+function storageFrom(bucket) {
+  return {
+    async upload(path, body, opts = {}) {
+      storageCalls.push(['upload', bucket, path]);
+      if (!buckets.has(bucket)) return { data: null, error: { message: 'Bucket not found' } };
+      const key = `${bucket}/${path}`;
+      if (objects.has(key) && !opts.upsert) return { data: null, error: { message: 'The resource already exists' } };
+      objects.set(key, { bytes: await toBytes(body), contentType: opts.contentType || 'application/octet-stream' });
+      return { data: { path, id: randomUUID(), fullPath: key }, error: null };
+    },
+    async remove(paths) {
+      storageCalls.push(['remove', bucket, ...paths]);
+      const removed = [];
+      for (const p of paths) if (objects.delete(`${bucket}/${p}`)) removed.push({ name: p, bucket_id: bucket });
+      return { data: removed, error: null };
+    },
+    async createSignedUrl(path, expiresIn, opts = {}) {
+      storageCalls.push(['sign', bucket, path]);
+      if (!objects.has(`${bucket}/${path}`)) return { data: null, error: { message: 'Object not found' } };
+      const token = `st_${randomUUID()}`;
+      signedTokens.set(token, { bucket, path, exp: Date.now() + expiresIn * 1000, download: opts.download || null });
+      return { data: { signedUrl: `${BASE}/sign/${encodeURIComponent(bucket)}/${path}?token=${token}${opts.download ? `&download=${encodeURIComponent(opts.download)}` : ''}` }, error: null };
+    },
+  };
+}
+
 export function createClient() {
   return {
     from: (t) => new Q(t),
+    storage: {
+      from: storageFrom,
+      async getBucket(name) { const b = buckets.get(name); return b ? { data: { id: name, name, public: b.public }, error: null } : { data: null, error: { message: 'Bucket not found' } }; },
+    },
     auth: {
       async getUser(token) { const id = tokens.get(token); const u = [...authUsers.values()].find((x) => x.id === id); return u ? { data: { user: pub(u) }, error: null } : { data: { user: null }, error: { message: 'bad jwt' } }; },
       async signInWithPassword({ email, password }) { const u = authUsers.get(email); if (!u || u.password !== password) return { data: {}, error: { message: 'Invalid login credentials' } }; return { data: { session: sessionFor(u), user: pub(u) }, error: null }; },
