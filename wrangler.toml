@@ -1,4 +1,5 @@
-# NYCO STORE v4 — SATU Worker: website (dist/) + API (/api/*) + gambar (/media/*).
+# NYCO STORE v4 — SATU Worker: website (dist/) + API (/api/*) + pengalih URL gambar lama (/media/*).
+# File (gambar & APK) disimpan di SUPABASE STORAGE — tidak ada lagi Cloudflare R2. Lihat SUPABASE_STORAGE.md.
 # Repo ini berisi dist/ yang SUDAH jadi, jadi TIDAK ada langkah build.
 # File ini tidak berisi kunci/rahasia. Isi lewat Cloudflare Dashboard:
 #   Workers & Pages → (Worker Anda) → Settings → Variables and Secrets → Add
@@ -7,6 +8,9 @@
 #     SUPABASE_SERVICE_ROLE_KEY   (Secret)            kunci "service_role"
 #     ADMIN_EMAILS                (Text atau Secret)  contoh: admin@toko.com,staf@toko.com
 #   Opsional: INVOICE_TOKEN_TTL_DAYS (Text) masa berlaku tautan invoice (hari, default 365)
+#   Opsional: SUPABASE_BUCKET_ASSETS (Text) nama bucket publik   (default: Nyco assets)
+#   Opsional: SUPABASE_BUCKET_FILES  (Text) nama bucket privat   (default: nyco file)
+#   Opsional: MAX_PRIVATE_UPLOAD_MB  (Text) batas unggah APK/file digital via Worker (default & maks 50; hanya bisa diturunkan)
 #
 # PENTING: nilai `name` HARUS sama persis dengan nama Worker di Cloudflare Dashboard
 # (Workers & Pages → nama proyek). Jika beda, deploy dari GitHub akan gagal / membuat Worker baru.
@@ -24,16 +28,7 @@ keep_vars = true
 directory = "./dist"                  # isi dist/ disajikan sebagai website
 binding = "ASSETS"                    # dipakai kode Worker (env.ASSETS)
 not_found_handling = "single-page-application"   # /admin, /product/xxx → index.html
-run_worker_first = ["/api/*", "/media/*"]        # permintaan API & gambar lewat kode Worker
+run_worker_first = ["/api/*", "/media/*"]        # API & pengalih /media/* (URL gambar lama) lewat kode Worker
 
 [observability]
 enabled = true
-
-[vars]
-ADMIN_EMAILS = "kazumanyco@gmail.com,amuh60846@gmail.com"
-SUPABASE_URL = "https://jybpwhlewgjbfffprahz.supabase.co"
-
-# Gambar produk/banner (opsional). Buat bucket di Cloudflare → R2, lalu hapus tanda # di bawah.
-# [[r2_buckets]]
-# binding = "NYCO_BUCKET"
-# bucket_name = "nyco-store-assets"

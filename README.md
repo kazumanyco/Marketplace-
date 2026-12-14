@@ -14,7 +14,8 @@ Settings → Variables and Secrets (kini aktif): `SUPABASE_URL`, `SUPABASE_ANON_
 `SUPABASE_SERVICE_ROLE_KEY`, `ADMIN_EMAILS` → simpan → deploy ulang.
 Cek: `https://<alamat>/api/health?deep=1` → `"ok": true`, `"schema_v4_ready": true`.
 
+## Penyimpanan file
+Gambar & APK memakai **Supabase Storage** (bucket publik `Nyco assets`, bucket privat `nyco file`). Setup, variabel, dan deploy: lihat [`SUPABASE_STORAGE.md`](SUPABASE_STORAGE.md). Tidak memakai Cloudflare R2.
+
 ## Tes (opsional, butuh `npm install`)
 `npm test`
-pembuat website
-credit:MUHAMAD-ARIF-1 & ARIF AI

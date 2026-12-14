@@ -7,7 +7,7 @@
     "build": "echo \"dist/ sudah siap, tidak perlu build\"",
     "deploy": "wrangler deploy",
     "dev": "wrangler dev",
-    "test": "node --test tests/api.test.mjs tests/config.test.mjs"
+    "test": "node --test tests/api.test.mjs tests/config.test.mjs tests/storage.test.mjs tests/invoice-download.test.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.45.0"
