@@ -760,7 +760,14 @@ async function handlePublicProducts(url, supabase, cors) {
     supabase.from('testimonials').select('product_id, rating, is_hidden').eq('is_hidden', false),
   ]);
 
-  if (productsRes.error) return errorResponse('Gagal mengambil produk.', 500, cors);
+  if (productsRes.error) {
+  console.error('PRODUCTS QUERY ERROR:', productsRes.error);
+  return errorResponse(
+    `Gagal mengambil produk: ${productsRes.error.message}`,
+    500,
+    cors
+  );
+}
 
   let items = enrichProducts(
     productsRes.data || [],
