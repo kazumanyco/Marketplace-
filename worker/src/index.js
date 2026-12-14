@@ -294,7 +294,8 @@ function isFilled(v) {
 function configStatus(env) {
   const status = {};
   for (const k of REQUIRED_CONFIG) status[k] = isFilled(env[k]);
-  status.R2_BUCKET = !!env.NYCO_BUCKET;
+  // Supabase Storage memakai URL + service role yang sama; bucket diperiksa lewat /api/health?deep=1
+  status.SUPABASE_STORAGE = isFilled(env.SUPABASE_URL) && isFilled(env.SUPABASE_SERVICE_ROLE_KEY);
   return status;
 }
 
@@ -405,6 +406,208 @@ function enrichProducts(products, images = [], testimonials = [], categories = [
       screenshots,
     };
   });
+}
+
+// ============================================================
+// SUPABASE STORAGE (pengganti Cloudflare R2)
+//   - Bucket PUBLIK  "Nyco assets": gambar produk, banner, thumbnail, testimoni, logo.
+//   - Bucket PRIVAT  "nyco file"  : APK & file digital. Hanya bisa diunduh lewat signed URL singkat
+//     yang dibuat Worker setelah otorisasi diperiksa. Service role key hanya ada di Worker.
+//   Referensi file privat disimpan di kolom products.download_url berbentuk "nycofile:<path>"
+//   (tanpa mengubah struktur database). Nilai http(s) lama tetap dipakai apa adanya.
+// ============================================================
+
+const DEFAULT_BUCKET_ASSETS = 'Nyco assets';
+const DEFAULT_BUCKET_FILES = 'nyco file';
+const PRIVATE_REF_PREFIX = 'nycofile:';
+const IMAGE_FOLDERS = ['products', 'icons', 'screens', 'banners', 'brand', 'thumbnails', 'testimonials'];
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const DEFAULT_MAX_PRIVATE_MB = 50;
+const MAX_PRIVATE_MB_CEILING = 50; // Batas KERAS 50 MB (juga aman untuk memori Worker 128 MB). Variabel env hanya boleh menurunkan.
+const SIGNED_URL_TTL_SEC = 120;
+
+const hasPrefix = (b, sig) => sig.every((v, i) => b[i] === v);
+const MAGIC = {
+  jpeg: (b) => hasPrefix(b, [0xff, 0xd8, 0xff]),
+  png: (b) => hasPrefix(b, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+  gif: (b) => hasPrefix(b, [0x47, 0x49, 0x46, 0x38, 0x37, 0x61]) || hasPrefix(b, [0x47, 0x49, 0x46, 0x38, 0x39, 0x61]),
+  webp: (b) => hasPrefix(b, [0x52, 0x49, 0x46, 0x46]) && hasPrefix(b.slice(8), [0x57, 0x45, 0x42, 0x50]),
+  zip: (b) => hasPrefix(b, [0x50, 0x4b, 0x03, 0x04]),
+  pdf: (b) => hasPrefix(b, [0x25, 0x50, 0x44, 0x46, 0x2d]),
+};
+const IMAGE_TYPES = {
+  'image/jpeg': { ext: 'jpg', magic: 'jpeg' },
+  'image/png': { ext: 'png', magic: 'png' },
+  'image/webp': { ext: 'webp', magic: 'webp' },
+  'image/gif': { ext: 'gif', magic: 'gif' },
+};
+// Browser sering mengirim APK sebagai octet-stream / kosong, jadi keputusan akhir: ekstensi + isi file (magic bytes).
+const ZIPLIKE_MIMES = ['application/vnd.android.package-archive', 'application/octet-stream', 'application/zip', 'application/x-zip-compressed', 'application/x-zip', ''];
+const PRIVATE_FILE_TYPES = {
+  apk: { magic: 'zip', mimes: ZIPLIKE_MIMES, contentType: 'application/vnd.android.package-archive' },
+  xapk: { magic: 'zip', mimes: ZIPLIKE_MIMES, contentType: 'application/zip' },
+  apks: { magic: 'zip', mimes: ZIPLIKE_MIMES, contentType: 'application/zip' },
+  zip: { magic: 'zip', mimes: ZIPLIKE_MIMES, contentType: 'application/zip' },
+  pdf: { magic: 'pdf', mimes: ['application/pdf', 'application/octet-stream', ''], contentType: 'application/pdf' },
+};
+
+const assetsBucket = (env) => cleanStr(env.SUPABASE_BUCKET_ASSETS, 100) || DEFAULT_BUCKET_ASSETS;
+const filesBucket = (env) => cleanStr(env.SUPABASE_BUCKET_FILES, 100) || DEFAULT_BUCKET_FILES;
+function maxPrivateBytes(env) {
+  const mb = Math.max(1, Math.min(MAX_PRIVATE_MB_CEILING, toNum(env?.MAX_PRIVATE_UPLOAD_MB, DEFAULT_MAX_PRIVATE_MB)));
+  return Math.floor(mb * 1024 * 1024);
+}
+function formatBytes(n) {
+  const v = Number(n) || 0;
+  if (v >= 1024 * 1024) return `${(v / 1024 / 1024).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(v / 1024))} KB`;
+}
+
+// Path objek yang aman: tiap segmen hanya [A-Za-z0-9._-], tanpa "." / "..", tanpa segmen kosong atau garis miring di ujung.
+function validObjectPath(path) {
+  if (typeof path !== 'string' || !path || path.length > 300) return false;
+  const parts = path.split('/');
+  return parts.every((s) => /^[A-Za-z0-9._-]{1,120}$/.test(s) && s !== '.' && s !== '..');
+}
+const storageBase = (env) => String(env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+const encodeObjectPath = (p) => p.split('/').map(encodeURIComponent).join('/');
+function publicStorageUrl(env, bucket, path) {
+  return `${storageBase(env)}/storage/v1/object/public/${encodeURIComponent(bucket)}/${encodeObjectPath(path)}`;
+}
+// URL publik Supabase milik toko ini ATAU URL lama "/media/<key>" (era R2) → path objek; selain itu null (bukan file kelolaan).
+function parseAssetsUrl(env, value) {
+  const v = String(value || '').trim();
+  if (!v) return null;
+  const prefix = `${publicStorageUrl(env, assetsBucket(env), 'x').slice(0, -1)}`;
+  let rest = null;
+  if (v.startsWith(prefix)) rest = v.slice(prefix.length);
+  else if (v.startsWith('/media/')) rest = v.slice('/media/'.length);
+  if (rest === null) return null;
+  try {
+    const path = decodeURIComponent(rest.split(/[?#]/)[0]);
+    return validObjectPath(path) ? path : null;
+  } catch { return null; }
+}
+const isPrivateRef = (v) => typeof v === 'string' && v.startsWith(PRIVATE_REF_PREFIX);
+function parsePrivateRef(v) {
+  if (!isPrivateRef(v)) return null;
+  const path = v.slice(PRIVATE_REF_PREFIX.length);
+  return validObjectPath(path) ? path : null;
+}
+// Nama file untuk tombol unduh: buang awalan acak 16 heksa dari nama objek.
+function downloadNameFromPath(path) {
+  return path.split('/').pop().replace(/^[0-9a-f]{16}-/, '') || 'download';
+}
+// Nilai download_url dari admin: http(s) lama atau referensi privat yang valid. Skema berbahaya ditolak.
+function normalizeDownloadUrl(raw) {
+  const v = cleanStr(raw || '', 1000);
+  if (!v) return { value: '' };
+  if (isPrivateRef(v)) return parsePrivateRef(v) ? { value: v } : { error: 'Referensi file privat tidak valid.' };
+  if (/^\s*(javascript|data|vbscript|file):/i.test(v)) return { error: 'Tautan download tidak boleh memakai skema tersebut.' };
+  return { value: v };
+}
+// Produk untuk publik: kolom download_url tidak pernah dikirim ke pengunjung.
+function publicProduct(p) {
+  if (!p) return p;
+  const { download_url: _hidden, ...rest } = p;
+  return rest;
+}
+
+function sanitizeFileStem(name) {
+  const base = String(name || '').split(/[\\/]/).pop() || '';
+  const dot = base.lastIndexOf('.');
+  const stem = (dot > 0 ? base.slice(0, dot) : base)
+    .normalize('NFKD').replace(/[^\x20-\x7e]/g, '')
+    .replace(/[^A-Za-z0-9._-]+/g, '-').replace(/\.{2,}/g, '.').replace(/^[-._]+|[-._]+$/g, '').slice(0, 60);
+  return stem || 'file';
+}
+function fileExtension(name) {
+  const base = String(name || '').split(/[\\/]/).pop() || '';
+  const dot = base.lastIndexOf('.');
+  return dot > 0 ? base.slice(dot + 1).toLowerCase().replace(/[^a-z0-9]/g, '') : '';
+}
+async function headBytes(file) {
+  return new Uint8Array(await file.slice(0, 12).arrayBuffer());
+}
+const randomHex = (n) => [...crypto.getRandomValues(new Uint8Array(Math.ceil(n / 2)))].map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, n);
+
+// Tolak cepat sebelum isi body dibaca ke memori (Content-Length dari klien hanya petunjuk awal; ukuran asli dicek lagi).
+function bodyTooLarge(request, limitBytes) {
+  const len = Number(request.headers.get('Content-Length') || 0);
+  return Number.isFinite(len) && len > limitBytes + 1024 * 1024;
+}
+
+async function createPrivateDownload(supabase, env, ref) {
+  const path = parsePrivateRef(ref);
+  if (!path) return { error: 'invalid' };
+  const filename = downloadNameFromPath(path);
+  const { data, error } = await supabase.storage.from(filesBucket(env)).createSignedUrl(path, SIGNED_URL_TTL_SEC, { download: filename });
+  if (error || !data?.signedUrl) return { error: 'not_found', message: error?.message };
+  return { url: data.signedUrl, expires_in: SIGNED_URL_TTL_SEC, filename };
+}
+
+// Cari apakah sebuah file masih dipakai data lain. Bila pengecekan gagal → dianggap MASIH dipakai (jangan hapus).
+async function findFileReferences(supabase, env, kind, path, excludeProductId = null) {
+  const refs = [];
+  try {
+    if (kind === 'private') {
+      let q = supabase.from('products').select('id').eq('download_url', `${PRIVATE_REF_PREFIX}${path}`).limit(1);
+      if (excludeProductId) q = q.neq('id', excludeProductId);
+      const { data, error } = await q;
+      if (error) refs.push('tidak-dapat-diverifikasi');
+      else if (data?.length) refs.push('produk-lain');
+      return refs;
+    }
+    const urls = [publicStorageUrl(env, assetsBucket(env), path), `/media/${path}`];
+    let pq = supabase.from('products').select('id').in('icon_url', urls).limit(1);
+    if (excludeProductId) pq = pq.neq('id', excludeProductId);
+    let iq = supabase.from('product_images').select('id').in('image_url', urls).limit(1);
+    if (excludeProductId) iq = iq.neq('product_id', excludeProductId);
+    const [p, i, s] = await Promise.all([pq, iq, supabase.from('store_settings').select('*').eq('id', 1).maybeSingle()]);
+    if (p.error || i.error || s.error) refs.push('tidak-dapat-diverifikasi');
+    if (p.data?.length) refs.push('ikon-produk');
+    if (i.data?.length) refs.push('galeri-produk');
+    if (s.data && urls.some((u) => JSON.stringify(s.data).includes(u))) refs.push('pengaturan-toko');
+  } catch { refs.push('tidak-dapat-diverifikasi'); }
+  return refs;
+}
+
+// Hapus file milik sebuah produk SETELAH baris produk berhasil dihapus — hanya yang kelolaan (path valid, bucket kita)
+// dan tidak lagi dipakai produk/pengaturan lain (mis. hasil "duplikat produk" berbagi file yang sama).
+async function cleanupProductFiles(supabase, env, productId, { iconUrl, downloadUrl, imageUrls }) {
+  const targets = new Map();
+  for (const u of [iconUrl, ...imageUrls]) {
+    const p = parseAssetsUrl(env, u);
+    if (p) targets.set(`assets:${p}`, { kind: 'assets', path: p });
+  }
+  const priv = parsePrivateRef(downloadUrl);
+  if (priv) targets.set(`private:${priv}`, { kind: 'private', path: priv });
+
+  const result = { deleted: 0, kept: 0, failed: 0 };
+  for (const t of targets.values()) {
+    const refs = await findFileReferences(supabase, env, t.kind, t.path, productId);
+    if (refs.length) { result.kept += 1; continue; }
+    try {
+      const bucket = t.kind === 'private' ? filesBucket(env) : assetsBucket(env);
+      const { error } = await supabase.storage.from(bucket).remove([t.path]);
+      if (error) result.failed += 1; else result.deleted += 1;
+    } catch { result.failed += 1; }
+  }
+  return result;
+}
+
+// Pastikan bucket ada dan visibilitasnya benar: gambar PUBLIK, file digital PRIVAT (hanya status, tanpa nilai rahasia).
+async function checkStorageBuckets(sb, env) {
+  const check = async (name, wantPublic) => {
+    try {
+      const { data, error } = await sb.storage.getBucket(name);
+      if (error || !data) return { name, exists: false, ok: false };
+      return { name, exists: true, public: !!data.public, ok: !!data.public === wantPublic };
+    } catch { return { name, exists: false, ok: false }; }
+  };
+  const assets = await check(assetsBucket(env), true);
+  const files = await check(filesBucket(env), false);
+  return { assets, files, ok: assets.ok && files.ok };
 }
 
 // ============================================================
@@ -525,7 +728,7 @@ async function handlePublicStorefront(supabase, cors) {
     imagesRes.data || [],
     reviewSrc.perProduct,
     categoriesRes.data || []
-  );
+  ).map(publicProduct);
 
   return jsonResponse(
     {
@@ -612,7 +815,7 @@ async function handlePublicProducts(url, supabase, cors) {
       break;
   }
 
-  return jsonResponse({ products: items, total: items.length }, 200, cors);
+  return jsonResponse({ products: items.map(publicProduct), total: items.length }, 200, cors);
 }
 
 async function handlePublicProductDetail(slugOrId, supabase, cors) {
@@ -667,7 +870,7 @@ async function handlePublicProductDetail(slugOrId, supabase, cors) {
   const relatedImgs = relatedIds.length
     ? (await supabase.from('product_images').select('*').in('product_id', relatedIds)).data || []
     : [];
-  const relatedEnriched = enrichProducts(relatedRes.data || [], relatedImgs, [], categoriesRes.data || []);
+  const relatedEnriched = enrichProducts(relatedRes.data || [], relatedImgs, [], categoriesRes.data || []).map(publicProduct);
 
   const formattedTestimonials = [
     ...(testimonialsRes.data || []).map((t) => ({
@@ -696,7 +899,7 @@ async function handlePublicProductDetail(slugOrId, supabase, cors) {
   return jsonResponse(
     {
       product: {
-        ...enrichedMain,
+        ...publicProduct(enrichedMain),
         warranty: warrantyRes.data || null,
       },
       testimonials: formattedTestimonials,
@@ -1024,7 +1227,7 @@ function invoiceFailResponse(fail, cors) {
 }
 
 // Hanya data yang pantas dilihat pelanggan (tanpa id internal, user_id, email, identitas admin).
-function serializeInvoice({ tx, history, rating, settings, expiresAt }) {
+function serializeInvoice({ tx, history, rating, settings, expiresAt, downloads = [] }) {
   const items = (Array.isArray(tx.items) ? tx.items : []).map((it) => ({
     name: it.name,
     version: it.version || '',
@@ -1062,6 +1265,8 @@ function serializeInvoice({ tx, history, rating, settings, expiresAt }) {
       url: buildCheckoutRedirect(l, contactMsg, tx.ref_code),
     })),
     invoice_expires_at: expiresAt,
+    // Hanya nomor urut item (bukan ID produk / referensi file). Kosong bila pesanan belum selesai.
+    downloads: downloads.map((d) => ({ index: d.index, name: d.name })),
   };
 }
 
@@ -1090,8 +1295,58 @@ async function handleInvoiceView(request, supabase, cors) {
       rating: ratingRes.data || null,
       settings: settingsRes.data || {},
       expiresAt: r.tokenRow.expires_at,
+      downloads: await buildInvoiceDownloads(supabase, r.tx),
     }),
   }, 200, cors));
+}
+
+// Item pesanan SELESAI yang punya file untuk diunduh. Pesanan belum selesai / dibatalkan → daftar kosong.
+async function buildInvoiceDownloads(supabase, tx) {
+  if (tx.status !== 'completed') return [];
+  const items = Array.isArray(tx.items) ? tx.items : [];
+  const ids = [...new Set(items.map((i) => i.product_id).filter(Boolean))];
+  if (!ids.length) return [];
+  const { data } = await supabase.from('products').select('id, download_url').in('id', ids);
+  const has = new Map((data || []).map((p) => [p.id, !!p.download_url]));
+  return items.map((it, index) => ({ index, name: it.name, ok: has.get(it.product_id) === true })).filter((d) => d.ok);
+}
+
+// Unduh file lewat tautan invoice (pembeli tanpa akun).
+// Kredensial = token rahasia 256-bit (hanya hash-nya di database). Kode pesanan NYCO-XXXXXX TIDAK pernah diterima sebagai kredensial.
+// Lapisan: (1) batas gagal per IP, (2) batas permintaan per IP, (3) batas per token+IP, (4) token tak kedaluwarsa & tak dicabut,
+// (5) status pesanan completed saat ini juga, (6) item harus bagian dari pesanan itu, (7) signed URL 120 detik, tanpa cache.
+async function handleInvoiceDownload(request, supabase, env, cors) {
+  if ((await rateCount(supabase, request, 'invoice-fail', 20, 600)) >= 20) return tooManyRequests(cors, 600);
+  if (!(await rateAllow(supabase, request, 'invoice-download', 20, 600))) return tooManyRequests(cors, 600);
+
+  const body = await request.json().catch(() => null);
+  const r = await resolveInvoiceToken(supabase, body?.token);
+  if (r.fail) {
+    await rateHit(supabase, request, 'invoice-fail');
+    return noStore(invoiceFailResponse(r.fail, cors));
+  }
+  // Batas per token (+IP): maksimal 10 tautan unduh per jam.
+  if (!(await rateAllow(supabase, request, `dl-${(await sha256Hex(body.token)).slice(0, 10)}`, 10, 3600))) return tooManyRequests(cors, 3600);
+
+  const tx = r.tx;
+  if (tx.status !== 'completed') {
+    return noStore(errorResponse('File tersedia setelah pesanan berstatus selesai (completed).', 403, cors));
+  }
+  const items = Array.isArray(tx.items) ? tx.items : [];
+  const idx = body?.item_index;
+  if (typeof idx !== 'number' || !Number.isInteger(idx) || idx < 0 || idx >= items.length || !items[idx]?.product_id) {
+    return noStore(errorResponse('Item pesanan tidak valid.', 400, cors));
+  }
+  const { data: prod } = await supabase.from('products').select('id, download_url').eq('id', items[idx].product_id).maybeSingle();
+  if (!prod || !prod.download_url) return noStore(errorResponse('File belum tersedia. Hubungi admin.', 404, cors));
+
+  await supabase.from('invoice_tokens').update({ last_used_at: new Date().toISOString() }).eq('id', r.tokenRow.id);
+  if (!isPrivateRef(prod.download_url)) {
+    return noStore(jsonResponse({ url: prod.download_url, expires_in: null, external: true }, 200, cors));
+  }
+  const signed = await createPrivateDownload(supabase, env, prod.download_url);
+  if (signed.error) return noStore(errorResponse('File tidak ditemukan di penyimpanan. Hubungi admin.', 404, cors));
+  return noStore(jsonResponse({ url: signed.url, expires_in: signed.expires_in, filename: signed.filename }, 200, cors));
 }
 
 // Ringkasan banyak invoice sekaligus (halaman "Pesanan Saya" yang menyimpan token di perangkat pelanggan).
@@ -1283,13 +1538,36 @@ async function handleCustomerLibrary(user, supabase, cors) {
         version: p?.version || item.version || '-',
         file_size: p?.file_size || '-',
         icon_url: p?.icon_url || '',
-        download_url: p?.download_url || '',
+        // File privat TIDAK pernah dikirim sebagai tautan tetap: pembeli meminta signed URL lewat /api/customer/download/:productId
+        download_url: isPrivateRef(p?.download_url) ? '' : p?.download_url || '',
+        private_download: isPrivateRef(p?.download_url),
         usage_guide: p?.usage_guide || '',
       });
     }
   }
 
   return jsonResponse({ library }, 200, cors);
+}
+
+// Pembeli meminta tautan unduh sementara. Syarat: login + punya pesanan berstatus completed yang memuat produk ini.
+async function handleCustomerDownload(productId, request, user, supabase, env, cors) {
+  if (!UUID_RE.test(productId)) return errorResponse('ID produk tidak valid.', 400, cors);
+  if (!(await rateAllow(supabase, request, 'download', 30, 600))) return tooManyRequests(cors, 600);
+
+  const { data: txs, error } = await supabase.from('transactions').select('id, items').eq('user_id', user.id).eq('status', 'completed');
+  if (error) return errorResponse('Gagal memeriksa akses unduhan.', 500, cors);
+  const owns = (txs || []).some((tx) => (Array.isArray(tx.items) ? tx.items : []).some((i) => i.product_id === productId));
+  if (!owns) return noStore(errorResponse('Anda belum memiliki akses ke file ini. File tersedia setelah pesanan berstatus selesai.', 403, cors));
+
+  const { data: prod } = await supabase.from('products').select('id, name, download_url').eq('id', productId).maybeSingle();
+  if (!prod || !prod.download_url) return noStore(errorResponse('File belum tersedia. Hubungi admin.', 404, cors));
+  if (!isPrivateRef(prod.download_url)) {
+    // Produk lama dengan tautan eksternal: perilaku lama dipertahankan (tautan hanya dikirim ke pembeli yang sah).
+    return noStore(jsonResponse({ url: prod.download_url, expires_in: null, external: true }, 200, cors));
+  }
+  const signed = await createPrivateDownload(supabase, env, prod.download_url);
+  if (signed.error) return noStore(errorResponse('File tidak ditemukan di penyimpanan. Hubungi admin.', 404, cors));
+  return noStore(jsonResponse({ url: signed.url, expires_in: signed.expires_in, filename: signed.filename }, 200, cors));
 }
 
 // ============================================================
@@ -1626,45 +1904,100 @@ async function handleAdminReviews(supabase, cors) {
   return jsonResponse({ reviews }, 200, cors);
 }
 
-async function handleAdminUpload(request, env, cors) {
+// Unggah GAMBAR → bucket publik "Nyco assets". Respons {url, key} tetap sama dengan versi R2 (frontend tidak berubah).
+async function handleAdminUpload(request, env, supabase, cors) {
+  if (bodyTooLarge(request, MAX_IMAGE_BYTES)) return errorResponse('Ukuran gambar maksimal 5 MB.', 413, cors);
   const formData = await request.formData().catch(() => null);
   if (!formData) return errorResponse('Payload upload tidak valid.', 400, cors);
 
   const file = formData.get('file');
-  const folder = cleanStr(formData.get('folder') || 'products', 40).replace(/[^a-z0-9_-]/gi, '');
+  const folder = cleanStr(formData.get('folder') || 'products', 40).toLowerCase();
+  if (!file || typeof file === 'string') return errorResponse('File tidak ditemukan.', 400, cors);
+  if (!IMAGE_FOLDERS.includes(folder)) return errorResponse(`Folder tidak valid. Gunakan: ${IMAGE_FOLDERS.join(', ')}.`, 400, cors);
+
+  const spec = IMAGE_TYPES[file.type];
+  if (!spec) return errorResponse('Format gambar harus JPG, PNG, WEBP, atau GIF.', 400, cors);
+  if (!file.size) return errorResponse('File kosong.', 400, cors);
+  if (file.size > MAX_IMAGE_BYTES) return errorResponse('Ukuran gambar maksimal 5 MB.', 413, cors);
+  // Isi file harus benar-benar gambar sesuai tipenya (bukan hanya label dari browser).
+  if (!MAGIC[spec.magic](await headBytes(file))) return errorResponse('Isi file tidak cocok dengan format gambar yang dipilih.', 400, cors);
+
+  const key = `${folder}/${Date.now()}-${randomHex(12)}.${spec.ext}`;
+  const { error } = await supabase.storage.from(assetsBucket(env)).upload(key, await file.arrayBuffer(), {
+    contentType: file.type,
+    cacheControl: '31536000',
+    upsert: false,
+  });
+  if (error) return errorResponse('Gagal menyimpan gambar ke Supabase Storage.', 502, cors, error.message);
+
+  return jsonResponse({ url: publicStorageUrl(env, assetsBucket(env), key), key, bucket: assetsBucket(env), path: key }, 201, cors);
+}
+
+// Unggah APK / file digital → bucket PRIVAT "nyco file". Mengembalikan referensi "nycofile:<path>" untuk kolom download_url.
+async function handleAdminUploadFile(request, env, supabase, cors) {
+  const maxBytes = maxPrivateBytes(env);
+  if (bodyTooLarge(request, maxBytes)) return errorResponse(`Ukuran file maksimal ${formatBytes(maxBytes)}.`, 413, cors);
+  const formData = await request.formData().catch(() => null);
+  if (!formData) return errorResponse('Payload upload tidak valid.', 400, cors);
+
+  const file = formData.get('file');
   if (!file || typeof file === 'string') return errorResponse('File tidak ditemukan.', 400, cors);
 
-  const allowedTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
-  if (!allowedTypes.includes(file.type)) {
-    return errorResponse('Format gambar harus JPG, PNG, WEBP, atau GIF.', 400, cors);
-  }
+  const ext = fileExtension(file.name);
+  const spec = PRIVATE_FILE_TYPES[ext];
+  if (!spec) return errorResponse(`Tipe file tidak diizinkan. Gunakan: ${Object.keys(PRIVATE_FILE_TYPES).join(', ')}.`, 400, cors);
+  if (!spec.mimes.includes(String(file.type || '').toLowerCase())) return errorResponse('Tipe MIME file tidak sesuai dengan ekstensinya.', 400, cors);
+  if (!file.size) return errorResponse('File kosong.', 400, cors);
+  if (file.size > maxBytes) return errorResponse(`Ukuran file maksimal ${formatBytes(maxBytes)}.`, 413, cors);
+  if (!MAGIC[spec.magic](await headBytes(file))) return errorResponse(`Isi file bukan ${ext.toUpperCase()} yang valid.`, 400, cors);
 
-  const maxSize = 5 * 1024 * 1024;
-  if (file.size > maxSize) {
-    return errorResponse('Ukuran gambar maksimal 5 MB.', 400, cors);
-  }
-
-  const extMap = {
-    'image/jpeg': 'jpg',
-    'image/png': 'png',
-    'image/webp': 'webp',
-    'image/gif': 'gif',
-  };
-  const ext = extMap[file.type] || 'png';
-  const key = `${folder}/${Date.now()}-${crypto.randomUUID().slice(0, 8)}.${ext}`;
-
-  if (!env.NYCO_BUCKET) {
-    return errorResponse('Penyimpanan gambar (R2) belum dihubungkan. Tempel URL gambar secara manual atau aktifkan R2 (lihat TUTORIAL).', 501, cors);
-  }
-  await env.NYCO_BUCKET.put(key, await file.arrayBuffer(), {
-    httpMetadata: { contentType: file.type },
+  const path = `files/${randomHex(16)}-${sanitizeFileStem(file.name)}.${ext}`;
+  if (!validObjectPath(path)) return errorResponse('Nama file tidak valid.', 400, cors);
+  const { error } = await supabase.storage.from(filesBucket(env)).upload(path, await file.arrayBuffer(), {
+    contentType: spec.contentType,
+    cacheControl: '3600',
+    upsert: false,
   });
+  if (error) return errorResponse('Gagal menyimpan file ke Supabase Storage.', 502, cors, error.message);
 
-  // Gambar disajikan langsung oleh Worker lewat /media/* (tidak perlu domain publik R2)
-  const baseUrl = (env.R2_PUBLIC_URL || '').replace(/\/$/, '');
-  const publicUrl = baseUrl ? `${baseUrl}/${key}` : `/media/${key}`;
+  return jsonResponse({
+    ref: `${PRIVATE_REF_PREFIX}${path}`,
+    path,
+    bucket: filesBucket(env),
+    filename: downloadNameFromPath(path),
+    size: file.size,
+    size_label: formatBytes(file.size),
+  }, 201, cors);
+}
 
-  return jsonResponse({ url: publicUrl, key }, 201, cors);
+// Hapus satu file yang diunggah. Menolak bila file masih dipakai produk / pengaturan toko.
+async function handleAdminDeleteFile(request, env, supabase, cors) {
+  const body = await request.json().catch(() => null);
+  let kind = null;
+  let path = null;
+  if (body?.ref) { path = parsePrivateRef(cleanStr(body.ref, 400)); kind = 'private'; }
+  else if (body?.url) { path = parseAssetsUrl(env, cleanStr(body.url, 600)); kind = 'assets'; }
+  if (!kind || !path) return errorResponse('Berikan "url" gambar atau "ref" file privat NYCO yang valid.', 400, cors);
+
+  const refs = await findFileReferences(supabase, env, kind, path);
+  if (refs.length) return errorResponse('File masih dipakai atau tidak bisa diverifikasi. Lepaskan dari produk/pengaturan lebih dulu.', 409, cors, refs.join(', '));
+
+  const bucket = kind === 'private' ? filesBucket(env) : assetsBucket(env);
+  const { data, error } = await supabase.storage.from(bucket).remove([path]);
+  if (error) return errorResponse('Gagal menghapus file dari Supabase Storage.', 502, cors, error.message);
+  if (!data || data.length === 0) return errorResponse('File tidak ditemukan di penyimpanan.', 404, cors);
+  return jsonResponse({ deleted: true, bucket, path }, 200, cors);
+}
+
+// Admin membuat signed URL sementara untuk memeriksa / mengunduh file privat sebuah produk.
+async function handleAdminProductDownloadLink(id, supabase, env, cors) {
+  if (!UUID_RE.test(id)) return errorResponse('ID produk tidak valid.', 400, cors);
+  const { data: prod } = await supabase.from('products').select('id, download_url').eq('id', id).maybeSingle();
+  if (!prod) return errorResponse('Produk tidak ditemukan.', 404, cors);
+  if (!isPrivateRef(prod.download_url)) return errorResponse('Produk ini tidak memakai file privat Supabase Storage.', 404, cors);
+  const signed = await createPrivateDownload(supabase, env, prod.download_url);
+  if (signed.error) return errorResponse('File tidak ditemukan di penyimpanan.', 404, cors);
+  return noStore(jsonResponse({ url: signed.url, expires_in: signed.expires_in, filename: signed.filename }, 200, cors));
 }
 
 async function handleAdminBackup(supabase, cors) {
@@ -1751,17 +2084,17 @@ export default {
     const path = url.pathname.replace(/\/+$/, '') || '/';
     const method = request.method.toUpperCase();
 
-    // ---------- GAMBAR DARI R2 (/media/...) ----------
+    // ---------- URL GAMBAR LAMA (/media/...) ----------
+    // Data lama menyimpan gambar sebagai "/media/<key>" (era R2). Kini dialihkan ke URL publik Supabase Storage
+    // dengan key yang sama (objek harus sudah disalin ke bucket "Nyco assets"). Tidak ada akses R2 lagi.
     if (path.startsWith('/media/') && (method === 'GET' || method === 'HEAD')) {
-      if (!env.NYCO_BUCKET) return new Response('Not found', { status: 404 });
-      const key = decodeURIComponent(path.slice('/media/'.length));
-      const obj = await env.NYCO_BUCKET.get(key);
-      if (!obj) return new Response('Not found', { status: 404 });
-      const headers = new Headers();
-      obj.writeHttpMetadata(headers);
-      headers.set('Cache-Control', 'public, max-age=31536000, immutable');
-      headers.set('X-Content-Type-Options', 'nosniff');
-      return new Response(method === 'HEAD' ? null : obj.body, { headers });
+      let key = '';
+      try { key = decodeURIComponent(path.slice('/media/'.length)); } catch { key = ''; }
+      if (!validObjectPath(key) || !isFilled(env.SUPABASE_URL)) return new Response('Not found', { status: 404 });
+      return new Response(null, {
+        status: 302,
+        headers: { Location: publicStorageUrl(env, assetsBucket(env), key), 'Cache-Control': 'public, max-age=3600', 'X-Content-Type-Options': 'nosniff' },
+      });
     }
 
     // ---------- HALAMAN WEBSITE (aset statis + SPA, mis. /admin, /product/xxx) ----------
@@ -1789,6 +2122,8 @@ export default {
         }));
         out.database = { tables: Object.fromEntries(checks), schema_v4_ready: checks.every(([, ok]) => ok) };
         out.ok = out.ok && out.database.schema_v4_ready;
+        out.storage = await checkStorageBuckets(sb, env);
+        out.ok = out.ok && out.storage.ok;
       }
       return jsonResponse(out, 200, cors);
     }
@@ -1829,6 +2164,9 @@ export default {
       }
       if (method === 'POST' && path === '/api/invoices/batch') {
         return await handleInvoiceBatch(request, supabase, cors);
+      }
+      if (method === 'POST' && path === '/api/invoice/download') {
+        return await handleInvoiceDownload(request, supabase, env, cors);
       }
       if (method === 'POST' && path === '/api/invoice/rating') {
         return await handleInvoiceRating(request, supabase, cors);
@@ -1883,6 +2221,11 @@ export default {
         return await handleCustomerLibrary(user, supabase, cors);
       }
 
+      if (method === 'GET' && path.startsWith('/api/customer/download/')) {
+        if (!user) return errorResponse('Silakan login terlebih dahulu.', 401, cors);
+        return await handleCustomerDownload(path.slice('/api/customer/download/'.length), request, user, supabase, env, cors);
+      }
+
       // ---------- ADMIN ROUTES ----------
       if (path.startsWith('/api/admin')) {
         if (!user) return errorResponse('Silakan login sebagai admin.', 401, cors);
@@ -1895,6 +2238,10 @@ export default {
         }
 
         // Products CRUD
+        if (method === 'GET' && path.startsWith('/api/admin/products/') && path.endsWith('/download-link')) {
+          const id = path.slice('/api/admin/products/'.length, -'/download-link'.length);
+          return await handleAdminProductDownloadLink(id, supabase, env, cors);
+        }
         if (method === 'GET' && path === '/api/admin/products') {
           const [prodsRes, imgsRes, catsRes] = await Promise.all([
             supabase.from('products').select('*').order('created_at', { ascending: false }),
@@ -1916,6 +2263,9 @@ export default {
 
           const { data: settings } = await supabase.from('store_settings').select('default_product_status').eq('id', 1).single();
           const defaultStatus = settings?.default_product_status || 'draft';
+
+          const dl = normalizeDownloadUrl(body?.download_url);
+          if (dl.error) return errorResponse(dl.error, 400, cors);
 
           const payload = {
             name,
@@ -1947,7 +2297,7 @@ export default {
             warranty_id: body?.warranty_id || null,
             warranty_custom_text: cleanStr(body?.warranty_custom_text || '', 2000),
             usage_guide: cleanStr(body?.usage_guide || '', 5000),
-            download_url: cleanStr(body?.download_url || '', 1000),
+            download_url: dl.value,
           };
 
           const { data: created, error } = await supabase.from('products').insert(payload).select().single();
@@ -2001,7 +2351,11 @@ export default {
           if (body.warranty_id !== undefined) updateData.warranty_id = body.warranty_id || null;
           if (body.warranty_custom_text !== undefined) updateData.warranty_custom_text = cleanStr(body.warranty_custom_text, 2000);
           if (body.usage_guide !== undefined) updateData.usage_guide = cleanStr(body.usage_guide, 5000);
-          if (body.download_url !== undefined) updateData.download_url = cleanStr(body.download_url, 1000);
+          if (body.download_url !== undefined) {
+            const dl = normalizeDownloadUrl(body.download_url);
+            if (dl.error) return errorResponse(dl.error, 400, cors);
+            updateData.download_url = dl.value;
+          }
 
           const { data: updated, error } = await supabase.from('products').update(updateData).eq('id', id).select().single();
           if (error) return errorResponse('Gagal memperbarui produk.', 500, cors, error.message);
@@ -2053,9 +2407,19 @@ export default {
 
         if (method === 'DELETE' && path.startsWith('/api/admin/products/')) {
           const id = path.slice('/api/admin/products/'.length);
+          // Catat file milik produk SEBELUM baris dihapus; file baru dihapus setelah penghapusan database berhasil.
+          let fileInfo = null;
+          if (UUID_RE.test(id)) {
+            const [{ data: prodRow }, { data: imgRows }] = await Promise.all([
+              supabase.from('products').select('id, icon_url, download_url').eq('id', id).maybeSingle(),
+              supabase.from('product_images').select('image_url').eq('product_id', id),
+            ]);
+            if (prodRow) fileInfo = { iconUrl: prodRow.icon_url, downloadUrl: prodRow.download_url, imageUrls: (imgRows || []).map((r) => r.image_url) };
+          }
           const { error } = await supabase.from('products').delete().eq('id', id);
           if (error) return errorResponse('Gagal menghapus produk.', 500, cors);
-          return jsonResponse({ deleted: true }, 200, cors);
+          const files = fileInfo ? await cleanupProductFiles(supabase, env, id, fileInfo) : { deleted: 0, kept: 0, failed: 0 };
+          return jsonResponse({ deleted: true, files }, 200, cors);
         }
 
         // Categories CRUD
@@ -2476,9 +2840,15 @@ export default {
           return jsonResponse({ deleted: true }, 200, cors);
         }
 
-        // R2 Upload & Backup/Import
+        // Supabase Storage Upload/Hapus & Backup/Import
         if (method === 'POST' && path === '/api/admin/upload') {
-          return await handleAdminUpload(request, env, cors);
+          return await handleAdminUpload(request, env, supabase, cors);
+        }
+        if (method === 'POST' && path === '/api/admin/upload-file') {
+          return await handleAdminUploadFile(request, env, supabase, cors);
+        }
+        if (method === 'DELETE' && path === '/api/admin/upload') {
+          return await handleAdminDeleteFile(request, env, supabase, cors);
         }
         if (method === 'GET' && path === '/api/admin/backup') {
           return await handleAdminBackup(supabase, cors);
