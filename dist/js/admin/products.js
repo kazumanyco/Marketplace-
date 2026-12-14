@@ -83,7 +83,7 @@ const FIELDS = (cats, warranties) => [
   { section: 'Detail teknis' },
   { name: 'version', label: 'Versi' }, { name: 'file_size', label: 'Ukuran file', placeholder: '45 MB' },
   { name: 'min_android', label: 'Minimal Android' }, { name: 'compatibility', label: 'Kompatibilitas' },
-  { name: 'download_url', label: 'Tautan download (untuk Library pembeli)', full: true },
+  { name: 'download_url', label: 'File / tautan download (untuk Library pembeli)', type: 'privatefile', full: true },
   { name: 'usage_guide', label: 'Panduan penggunaan', type: 'textarea', full: true, rows: 4 },
   { name: 'warranty_id', label: 'Garansi', type: 'select', options: [['', '— Garansi default —'], ...warranties.map((w) => [w.id, w.title])] },
   { name: 'warranty_custom_text', label: 'Teks garansi khusus', type: 'textarea', rows: 2, full: true },

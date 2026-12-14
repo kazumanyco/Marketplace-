@@ -20,7 +20,7 @@ export async function render(el) {
           <li>Ubah <code>ADMIN_EMAILS</code>: isi email dipisah koma, mis. <code>admin@toko.com,staf@toko.com</code>.</li>
           <li>Buat akun email itu di <b>Supabase → Authentication → Users → Add user</b> (centang <i>Auto confirm</i>).</li>
           <li>Tekan <b>Deploy</b> agar berlaku.</li></ol></div></div>
-      <div class="panel"><h3>Status koneksi</h3>${KEYS.map(([k, l]) => row(!!cfg[k], l)).join('')}${row(!!cfg.R2_BUCKET, 'Penyimpanan gambar (R2)', cfg.R2_BUCKET ? 'Aktif' : 'Belum aktif — boleh tempel URL gambar')}
+      <div class="panel"><h3>Status koneksi</h3>${KEYS.map(([k, l]) => row(!!cfg[k], l)).join('')}${row(!!cfg.SUPABASE_STORAGE, 'Penyimpanan file (Supabase Storage)', cfg.SUPABASE_STORAGE ? 'Terhubung — cek bucket di /api/health?deep=1' : 'Belum siap — isi SUPABASE_URL & service role')}
         <p class="muted" style="font-size:13px;margin:12px 0 0">Isi nilai lewat Cloudflare Dashboard. Nilai kunci tidak pernah ditampilkan di sini.</p></div></div>`;
   } catch (e) { el.innerHTML = stateBox('refresh', 'Gagal memuat', e.message); }
 }
