@@ -19,3 +19,5 @@ Gambar & APK memakai **Supabase Storage** (bucket publik `Nyco assets`, bucket p
 
 ## Tes (opsional, butuh `npm install`)
 `npm test`
+credit: Muhamad Arif & ARIF AI
+ariff.my.id & ai.ariff.my.id
