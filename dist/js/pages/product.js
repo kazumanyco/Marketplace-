@@ -43,7 +43,6 @@ export async function render(main, { args }) {
           </div>
           <div class="facts">
             <div class="fact"><small>Versi</small><b>${esc(p.version || '-')}</b></div>
-            <div class="fact"><small>Ukuran</small><b>${esc(p.file_size || '-')}</b></div>
             <div class="fact"><small>Android</small><b>${esc(p.min_android || '-')}</b></div>
             <div class="fact"><small>Stok</small><b>${inStock ? p.stock : 'Habis'}</b></div>
           </div>

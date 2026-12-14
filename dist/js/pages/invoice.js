@@ -97,7 +97,6 @@ function draw(main, inv, token) {
       <div style="display:grid;gap:8px">${inv.contact_links.map((l, i) => `<a class="btn ${i ? 'btn-line' : 'btn-primary'}" href="${esc(l.url)}" target="_blank" rel="noopener">${icon('chat', 17)} Hubungi via ${esc(l.label)}</a>`).join('')}</div>
     </div>
     ${ratingBlock}
-    ${(inv.downloads || []).length ? `<div class="card card-pad inv-sec"><h2 class="h2">Unduhan</h2><p class="muted" style="font-size:13px;margin-bottom:8px">Tautan unduhan dibuat saat Anda menekan tombol dan hanya berlaku beberapa menit.</p>${inv.downloads.map((d) => `<div class="inv-item"><div><b>${esc(d.name)}</b></div><button class="btn btn-primary btn-sm" data-inv-dl="${Number(d.index)}">Unduh</button></div>`).join('')}</div>` : ''}
 
     <p class="muted" style="font-size:12px;text-align:center;margin:14px 0">Simpan tautan halaman ini. Siapa pun yang memegang tautan ini dapat melihat invoice, jadi jangan dibagikan.</p>
   </div>`;
@@ -106,12 +105,6 @@ function draw(main, inv, token) {
   q('#copy-code').onclick = async () => toast((await copyText(inv.order_code)) ? 'Kode pesanan disalin.' : 'Gagal menyalin.', 'success');
   q('#copy-link').onclick = async () => toast((await copyText(`${location.origin}/invoice#${token}`)) ? 'Tautan invoice disalin.' : 'Gagal menyalin.', 'success');
   q('#refresh').onclick = () => render(main);
-  main.querySelectorAll('[data-inv-dl]').forEach((b) => b.addEventListener('click', async () => {
-    b.disabled = true;
-    try { const r = await apiRequest('/api/invoice/download', { method: 'POST', body: { token, item_index: Number(b.dataset.invDl) } }); window.location.assign(r.url); }
-    catch (e) { toast(e.message, 'error'); }
-    finally { setTimeout(() => { b.disabled = false; }, 1500); }
-  }));
 
   const stEl = q('#star-input');
   if (stEl) {

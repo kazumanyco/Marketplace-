@@ -46,16 +46,9 @@ export async function render(main, { params }) {
     if (tab === 'library') {
       const { library } = await apiRequest('/api/customer/library', { auth: true });
       panel.innerHTML = library.length ? `<div class="list-rows">${library.map((l) => `<div class="row-card"><span class="picon t1" style="width:44px;height:44px;border-radius:14px">${icon('download', 20)}</span>
-        <div class="grow"><b>${esc(l.product_name)}</b><small>v${esc(l.version)} · ${esc(l.file_size)} · ${formatDate(l.purchased_at)}</small></div>
-        ${l.private_download ? `<button class="btn btn-primary btn-sm" data-dl="${esc(l.product_id)}">Unduh</button>` : l.download_url ? `<a class="btn btn-primary btn-sm" href="${esc(l.download_url)}" target="_blank" rel="noopener">Unduh</a>` : '<span class="badge">Hubungi admin</span>'}</div>`).join('')}</div>`
+        <div class="grow"><b>${esc(l.product_name)}</b><small>${formatDate(l.purchased_at)}</small></div>
+      </div>`).join('')}</div>`
         : stateBox('download', 'Library masih kosong', 'Produk yang pembayarannya sudah dikonfirmasi admin akan muncul di sini.');
-      // File privat: minta tautan unduh sementara (berlaku singkat) ke server, lalu mulai unduhan.
-      panel.querySelectorAll('[data-dl]').forEach((b) => b.addEventListener('click', async () => {
-        b.disabled = true;
-        try { const r = await apiRequest(`/api/customer/download/${b.dataset.dl}`, { auth: true }); window.location.assign(r.url); }
-        catch (e) { toast(e.message, 'error'); }
-        finally { setTimeout(() => { b.disabled = false; }, 1500); }
-      }));
     } else {
       const { orders } = await apiRequest('/api/customer/orders', { auth: true });
       const rows = tab === 'orders' ? orders.filter((o) => o.status === 'pending' || o.status === 'processing') : orders;
