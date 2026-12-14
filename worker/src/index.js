@@ -601,14 +601,51 @@ async function checkStorageBuckets(sb, env) {
   const check = async (name, wantPublic) => {
     try {
       const { data, error } = await sb.storage.getBucket(name);
-      if (error || !data) return { name, exists: false, ok: false };
-      return { name, exists: true, public: !!data.public, ok: !!data.public === wantPublic };
-    } catch { return { name, exists: false, ok: false }; }
+
+      if (error) {
+        return {
+          name,
+          exists: false,
+          ok: false,
+          error: error.message
+        };
+      }
+
+      if (!data) {
+        return {
+          name,
+          exists: false,
+          ok: false,
+          error: 'Bucket tidak ditemukan'
+        };
+      }
+
+      return {
+        name,
+        exists: true,
+        public: !!data.public,
+        ok: !!data.public === wantPublic
+      };
+    } catch (e) {
+      return {
+        name,
+        exists: false,
+        ok: false,
+        error: e.message
+      };
+    }
   };
+
   const assets = await check(assetsBucket(env), true);
   const files = await check(filesBucket(env), false);
-  return { assets, files, ok: assets.ok && files.ok };
+
+  return {
+    assets,
+    files,
+    ok: assets.ok && files.ok
+  };
 }
+  
 
 // ============================================================
 // CHECKOUT LINKS & BANNERS (dikelola admin)
